@@ -54,7 +54,7 @@ CMAKE_PREFIX_PATH="$CONDA_PREFIX" python -m pip wheel . --no-deps --wheel-dir di
 Install and verify the wheel:
 
 ```bash
-python -m pip install --no-deps --force-reinstall dist/polymerfts-0.10.0-*.whl
+python -m pip install --no-deps --force-reinstall dist/polymerfts-0.11.0-*.whl
 python -c "from polymerfts import PlatformSelector; print(PlatformSelector.avail_platforms())"
 ```
 

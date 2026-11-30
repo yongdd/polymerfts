@@ -8,7 +8,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "polymerfts"
-version = "0.10.0"
+version = "0.11.0"
 description = "Polymer field theory simulation library for SCFT, L-FTS, and CL-FTS"
 readme = "README.md"
 license = {text = "Apache-2.0"}

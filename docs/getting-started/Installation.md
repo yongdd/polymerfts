@@ -49,7 +49,7 @@ FFTW-enabled binary distributions must comply with its
 ## 3. Install and Verify
 
 ```bash
-python -m pip install --no-deps --force-reinstall dist/polymerfts-0.10.0-*.whl
+python -m pip install --no-deps --force-reinstall dist/polymerfts-0.11.0-*.whl
 python -c "from polymerfts import PlatformSelector; print(PlatformSelector.avail_platforms())"
 ```
 
@@ -209,10 +209,10 @@ Keep the wheel built in step 2 and install each version into its own virtual
 environment. Replace the version below with that checkout's version:
 
 ```bash
-python -m venv --system-site-packages /path/to/venvs/polymerfts-0.10.0
-/path/to/venvs/polymerfts-0.10.0/bin/python -m pip install --no-deps --force-reinstall \
-    dist/polymerfts-0.10.0-*.whl
-source /path/to/venvs/polymerfts-0.10.0/bin/activate
+python -m venv --system-site-packages /path/to/venvs/polymerfts-0.11.0
+/path/to/venvs/polymerfts-0.11.0/bin/python -m pip install --no-deps --force-reinstall \
+    dist/polymerfts-0.11.0-*.whl
+source /path/to/venvs/polymerfts-0.11.0/bin/activate
 ```
 
 Keep the Conda environment available: `--system-site-packages` shares its
