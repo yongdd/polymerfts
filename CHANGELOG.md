@@ -6,6 +6,16 @@ fixes that leave converged results unchanged.
 
 Commit hashes refer to the `main`/`devel` history on GitHub.
 
+## [Unreleased]
+
+### Fixed
+
+- CUDA builds with nvcc 12.9 and GCC 14.4's libstdc++ no longer abort in `CudaSolverRealSpaceDiscrete.cu`
+  (2026-11-30): `RealSpaceBond::Kernels` sets its identity stencils in a constructor. The default
+  member initializer it replaces, with `std::vector` temporaries, crashed nvcc's front end when
+  `std::pair` tested the type for implicit default construction. The 0.11.0 recipe submitted to
+  conda-forge (staged-recipes) carries the same change as a patch.
+
 ## [0.11.0] - 2026-11-30
 
 The first release since v0.10.0 (2026-10-23). The
