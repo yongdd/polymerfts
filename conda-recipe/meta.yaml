@@ -1,5 +1,5 @@
 {% set name = "polymerfts" %}
-{% set version = "0.10.0" %}
+{% set version = "0.11.0" %}
 
 package:
   name: {{ name|lower }}
@@ -59,11 +59,12 @@ test:
 
 about:
   home: https://github.com/yongdd/polymerfts
-  summary: Polymer field theory simulation library for SCFT and L-FTS
+  summary: Polymer field theory simulation library for SCFT, L-FTS, and CL-FTS
   description: |
     PolymerFTS is a high-performance library for polymer field theory simulations.
-    It implements Self-Consistent Field Theory (SCFT) and Langevin Field-Theoretic
-    Simulations (L-FTS) for polymer systems. Key features include:
+    It implements Self-Consistent Field Theory (SCFT), Langevin Field-Theoretic
+    Simulations (L-FTS) and complex Langevin simulations (CL-FTS) for polymer systems.
+    Key features include:
 
     - Support for arbitrary acyclic branched polymers (linear, star, comb, dendritic)
     - Multi-monomer systems with arbitrary interaction parameters

@@ -7,8 +7,8 @@ authors:
     given-names: Daeseong
 repository-code: "https://github.com/yongdd/polymerfts"
 license: Apache-2.0
-version: 0.10.0
-date-released: 2026-10-23
+version: 0.11.0
+date-released: 2026-11-30
 preferred-citation:
   type: article
   title: "Dynamic Programming for Chain Propagator Computation of Branched Block Copolymers in Polymer Field Theory Simulations"

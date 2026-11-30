@@ -6,7 +6,49 @@ fixes that leave converged results unchanged.
 
 Commit hashes refer to the `main`/`devel` history on GitHub.
 
-## [Unreleased]
+## [0.11.0] - 2026-11-30
+
+The first release since v0.10.0 (2026-10-23). The
+[release notes](.github/release-notes/v0.11.0.md) summarize the changes relative to that release
+and how to upgrade. The dated entries below record the development history since then; some
+describe features that were introduced and then changed or corrected before this release, so not
+every entry describes a difference from v0.10.0.
+
+### Release highlights
+
+- Charged systems in CL-FTS: smeared Coulomb interactions, point ions, grand-canonical polymers and
+  ions, background screening, fixed charges and boxes with walls; mean-field electrostatics in SCFT;
+  Gibbs-ensemble CL-FTS for coexisting phases.
+- CL-FTS records chemical potentials, the osmotic pressure and per-step drift diagnostics, and offers
+  the `etd` integrator. CL-FTS and space-group symmetry are no longer marked beta; the Simulation
+  Script Builder remains beta.
+- Block multiplicity (`blocks[].multiplicity`, real arm numbers), the real-space method `rs` for
+  discrete chains, SCFT space groups of every crystal system, and CUDA boxes with walls of any size.
+- Strict input checks: misspelled keys at the top level, in sections and in `polymers` raise
+  `ValidationError`, options of another method only warn, and numerical failures during a run
+  raise `NumericalError`.
+- Corrected results for oblique cells with anisotropic grids, WTMD statistics and bias, the L-FTS
+  `lr`/`lram` compressors with walls, SCFT relaxation of tied cell lengths and small Hamiltonian
+  coefficients; the OpenMP defaults of the package now take effect.
+- Faster boxes with walls and `cn-adi2` on CPU and CUDA, Langevin steps on the GPU, and less device
+  memory with space groups.
+- A Conda environment from conda-forge (Python 3.15, pinned versions) for source builds on Linux
+  and Windows (MSVC); the repository is renamed `polymerfts`.
+
+### Upgrading from 0.10.0
+
+- Inputs that 0.10.0 accepted can be refused before a run starts: unknown or misspelled keys, `None`
+  for a required key and cells that do not fit their crystal system (`ValidationError`), and discrete
+  chains with any `numerical_method` but `ps` or `rs` (`ValueError`). See
+  [Parameters](docs/references/Parameters.md).
+- The Python layer has four folders (`scft`, `fts`, `theory`, `utils`); the exported names keep
+  working, while submodule paths and some attributes changed (`polymerfts.utils.common`,
+  `sim.saddle.solve`, `sim.cell`, `sim.grid`).
+- Version-2 checkpoints of 0.10.0 continue with 0.11.0. A CL-FTS checkpoint of release 0.10.0, and
+  L-FTS and CL-FTS checkpoints written by a development version after it, continue to the end of an
+  uninterrupted 0.11.0 run within 1e-10 (CL-FTS) or 100 times the saddle tolerance (L-FTS), not bit
+  for bit (tests/TestCheckpointCompatibility.py).
+- The release notes list the installation, input, Python, checkpoint and C++ changes in detail.
 
 ### Installation and platforms
 
