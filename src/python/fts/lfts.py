@@ -193,7 +193,8 @@ class LFTS:
 
         Converts auxiliary fields to monomer potential fields via inverse
         field transformation, then computes chain propagators and monomer
-        concentrations.
+        concentrations. Material conservation is not checked here: see
+        check_material_conservation.
 
         Parameters
         ----------
@@ -214,15 +215,16 @@ class LFTS:
                 Time (seconds) for concentration integration.
         """
         phi, elapsed_time = solve_chains(self, chain_fields(self, self.mpt.to_monomer_fields(w_aux)))
+        check_partition_once(self, lambda: self.mpt.to_monomer_fields_dict(w_aux))
+        return phi, elapsed_time
 
-        # Material conservation: mean(sum phi) must stay 1 (a numerical blow-up shows up here first)
+    def check_material_conservation(self, phi, w_aux):
+        """mean(sum phi) of the concentrations phi of the fields w_aux must stay 1 (NumericalError). The
+        saddle search checks the concentrations it returns, once per search."""
         mass_error = self.prop_solver.mean(sum(phi[m] for m in self.monomer_types) - 1.0)
         if not abs(mass_error) <= 5e-8:
             raise NumericalError(f"Material conservation failed: mean(sum(phi) - 1) = {mass_error:.3e}",
                                  self.mpt.to_monomer_fields_dict(w_aux))
-
-        check_partition_once(self, lambda: self.mpt.to_monomer_fields_dict(w_aux))
-        return phi, elapsed_time
 
     def forces(self, w_aux, phi_smeared):
         """δH/δw of the real auxiliary fields from the smeared concentrations, with the bias of WTMD at the
@@ -377,6 +379,7 @@ class LFTS:
                        for m in self.monomer_types}
             else:
                 phi, _ = self.compute_concentrations(w_aux)
+                self.check_material_conservation(phi, w_aux)
             phi_smeared = self.smearing.apply_to_dict(phi)
 
         # Measurements of the run, with the pending ones of a checkpoint

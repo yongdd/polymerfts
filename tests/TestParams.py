@@ -209,16 +209,22 @@ def check_angles():
 
 def check_nan_mass_error():
     """A NaN mass error raises, rather than pass the comparison to the tolerance: a numerical failure,
-    not an input error."""
+    not an input error. L-FTS checks the concentrations of each saddle-point search, CL-FTS those of
+    each computation."""
     for cls in (LFTS, CLFTS):
         sim = build(cls, lfts_params() if cls is LFTS else clfts_params())
         sim.prop_solver.mean = lambda value: np.nan
+        w_aux = np.zeros((2, sim.prop_solver.n_grid))
         try:
             with silenced():
-                sim.compute_concentrations(np.zeros((2, sim.prop_solver.n_grid)))
+                if cls is LFTS:
+                    sim.saddle.solve(w_aux)
+                else:
+                    sim.compute_concentrations(w_aux)
             raise AssertionError(f"{cls.__name__} accepted NaN mass error")
-        except NumericalError:
-            pass
+        except NumericalError as error:
+            if cls is LFTS and "Material conservation" not in str(error):
+                raise AssertionError(f"LFTS: expected the material conservation check, got: {error}")
     return True
 
 

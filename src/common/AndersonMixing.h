@@ -62,6 +62,7 @@
 #include <string>
 
 #include "Exception.h"
+#include "FourierTransform.h"
 #include "GridLimits.h"
 
 template <typename T> class CircularBuffer;
@@ -144,6 +145,10 @@ protected:
      * @note The complex normal equations use the conjugate transpose.
      */
     void find_an(T **u, T *v, T *a, int n);
+
+    /// Number of fields of calculate_new_fields_linear_response(): n_var / n_grid of the transform,
+    /// which made the multiplier, a diagonal one or one from that many fields to as many
+    int linear_response_fields(const FourierTransform<T>& fourier, const FourierMultiplier<T>& multiplier) const;
 
 public:
     /**
@@ -234,5 +239,27 @@ public:
     virtual void calculate_new_fields(
         T *w_new, T *w_current, T *w_deriv,
         double old_error_level, double error_level)=0;
+
+    /**
+     * @brief A linear-response step followed by Anderson mixing (the LRAM compressor of L-FTS).
+     *
+     * The linear-response step w_lr = w_current + backward(M · forward(w_deriv)), M the stored
+     * multiplier 1/J(k), is mixed with its own step as the residual:
+     * calculate_new_fields(w_new, w_lr, w_lr - w_current, ...). The result equals these two
+     * steps done one after the other, bit for bit; the CUDA platform keeps the fields on the
+     * device between them.
+     *
+     * @param w_new           Output: new field values, length n_var (host)
+     * @param w_current       Input: current field values, n_var / n_grid fields (host)
+     * @param w_deriv         Input: residual -dH/dw of the fields (host)
+     * @param fourier         Transform of the fields' grid, which made the multiplier
+     * @param multiplier      1/J(k): diagonal, or from n_var / n_grid fields to as many
+     * @param old_error_level Previous iteration's error level
+     * @param error_level     Current iteration's error level
+     */
+    virtual void calculate_new_fields_linear_response(
+        T *w_new, const T *w_current, const T *w_deriv,
+        FourierTransform<T>& fourier, const FourierMultiplier<T>& multiplier,
+        double old_error_level, double error_level);
 };
 #endif

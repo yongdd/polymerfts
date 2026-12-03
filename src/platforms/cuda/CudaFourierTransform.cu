@@ -111,24 +111,24 @@ std::unique_ptr<FourierMultiplier<T>> CudaFourierTransform<T>::store_multiplier(
 }
 
 template <typename T>
-void CudaFourierTransform<T>::upload_fields(const T* fields, int n_fields)
+void CudaFourierTransform<T>::upload_fields(const T* fields, int n_fields, cudaMemcpyKind kind)
 {
-    // The fields are packed on the host and field_pitch_ apart on the device
+    // The fields are packed in `fields` and field_pitch_ apart in d_fields_
     const long long n_grid = this->n_grid_;
     T* d_fields = reinterpret_cast<T*>(d_fields_.get());
     for (int f = 0; f < n_fields; ++f)
         CUDA_CHECK(cudaMemcpyAsync(d_fields + f * field_pitch_, fields + f * n_grid, sizeof(T) * n_grid,
-                                   cudaMemcpyHostToDevice, stream_));
+                                   kind, stream_));
 }
 
 template <typename T>
-void CudaFourierTransform<T>::download_fields(T* fields, int n_fields)
+void CudaFourierTransform<T>::download_fields(T* fields, int n_fields, cudaMemcpyKind kind)
 {
     const long long n_grid = this->n_grid_;
     const T* d_fields = reinterpret_cast<const T*>(d_fields_.get());
     for (int f = 0; f < n_fields; ++f)
         CUDA_CHECK(cudaMemcpyAsync(fields + f * n_grid, d_fields + f * field_pitch_, sizeof(T) * n_grid,
-                                   cudaMemcpyDeviceToHost, stream_));
+                                   kind, stream_));
 }
 
 template <typename T>
@@ -225,11 +225,33 @@ void CudaFourierTransform<T>::backward_impl(const double* coefficients, int n_fi
 }
 
 template <typename T>
-void CudaFourierTransform<T>::apply_impl(const std::vector<FourierTerm<T>>& terms, int n_out, T* out)
+void CudaFourierTransform<T>::multiply_term(const FourierMultiplier<T>& multiplier, int n_out, bool accumulate)
 {
     const long long n = this->n_coefficients_;
     // Pitch in coefficients: complex coefficients take two doubles each
     const long long pitch = this->complex_coefficients_ ? coefficient_pitch_ / 2 : coefficient_pitch_;
+    const int n_threads = CudaCommon::get_instance().get_n_threads();
+    const int n_blocks = grid_blocks(n, n_threads);
+    const auto* m = static_cast<const CudaFourierMultiplier<T>*>(&multiplier);
+    if (this->complex_coefficients_)
+    {
+        ker_fourier_multiply<<<n_blocks, n_threads, 0, stream_>>>(
+            reinterpret_cast<cuDoubleComplex*>(d_coefficients_out_.get()), m->complex_values.get(),
+            reinterpret_cast<const cuDoubleComplex*>(d_coefficients_in_.get()),
+            n_out, m->get_n_in(), m->is_diagonal(), n, pitch, accumulate);
+    }
+    else
+    {
+        ker_fourier_multiply<<<n_blocks, n_threads, 0, stream_>>>(
+            d_coefficients_out_.get(), m->real_values.get(), d_coefficients_in_.get(),
+            n_out, m->get_n_in(), m->is_diagonal(), n, pitch, accumulate);
+    }
+    CUDA_CHECK_LAUNCH();
+}
+
+template <typename T>
+void CudaFourierTransform<T>::apply_impl(const std::vector<FourierTerm<T>>& terms, int n_out, T* out)
+{
     int max_in = 0;
     for (const FourierTerm<T>& term : terms)
         max_in = std::max(max_in, term.n_fields);
@@ -238,31 +260,39 @@ void CudaFourierTransform<T>::apply_impl(const std::vector<FourierTerm<T>>& term
     reserve(d_coefficients_in_, max_in * coefficient_pitch_);
     reserve(d_coefficients_out_, n_out * coefficient_pitch_);
 
-    const int n_threads = CudaCommon::get_instance().get_n_threads();
-    const int n_blocks = grid_blocks(n, n_threads);
     for (size_t t = 0; t < terms.size(); ++t)
     {
         const FourierTerm<T>& term = terms[t];
-        const auto* m = static_cast<const CudaFourierMultiplier<T>*>(term.multiplier);
         upload_fields(term.fields, term.n_fields);
         transform_forward(term.n_fields, d_coefficients_in_);
-        if (this->complex_coefficients_)
-        {
-            ker_fourier_multiply<<<n_blocks, n_threads, 0, stream_>>>(
-                reinterpret_cast<cuDoubleComplex*>(d_coefficients_out_.get()), m->complex_values.get(),
-                reinterpret_cast<const cuDoubleComplex*>(d_coefficients_in_.get()),
-                n_out, m->get_n_in(), m->is_diagonal(), n, pitch, t > 0);
-        }
-        else
-        {
-            ker_fourier_multiply<<<n_blocks, n_threads, 0, stream_>>>(
-                d_coefficients_out_.get(), m->real_values.get(), d_coefficients_in_.get(),
-                n_out, m->get_n_in(), m->is_diagonal(), n, pitch, t > 0);
-        }
-        CUDA_CHECK_LAUNCH();
+        multiply_term(*term.multiplier, n_out, t > 0);
     }
     transform_backward(d_coefficients_out_, n_out);
     download_fields(out, n_out);
+    CUDA_CHECK(cudaStreamSynchronize(stream_));
+}
+
+template <typename T>
+void CudaFourierTransform<T>::apply_on_device(const FourierMultiplier<T>& multiplier, const CuDeviceData<T>* d_in,
+                                              int n_fields, CuDeviceData<T>* d_out)
+{
+    if (multiplier.get_owner() != this)
+        throw_with_line_number("A multiplier is used only with the transform that created it.");
+    if (n_fields < 1 || (!multiplier.is_diagonal()
+                         && (multiplier.get_n_in() != n_fields || multiplier.get_n_out() != n_fields)))
+        throw_with_line_number("apply_on_device() maps n_fields fields to as many.");
+    // Reserved before any work is queued: a reallocation frees memory in use
+    reserve(d_fields_, n_fields * field_pitch_);
+    reserve(d_coefficients_in_, n_fields * coefficient_pitch_);
+    reserve(d_coefficients_out_, n_fields * coefficient_pitch_);
+
+    // The stream of the transform is a blocking stream: it waits for the work of the
+    // default stream that wrote d_in
+    upload_fields(reinterpret_cast<const T*>(d_in), n_fields, cudaMemcpyDeviceToDevice);
+    transform_forward(n_fields, d_coefficients_in_);
+    multiply_term(multiplier, n_fields, false);
+    transform_backward(d_coefficients_out_, n_fields);
+    download_fields(reinterpret_cast<T*>(d_out), n_fields, cudaMemcpyDeviceToDevice);
     CUDA_CHECK(cudaStreamSynchronize(stream_));
 }
 

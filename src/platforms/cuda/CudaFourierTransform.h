@@ -10,6 +10,8 @@
  * The multipliers stay in device memory. A call uploads its fields, transforms
  * and multiplies them on the device and downloads the result, all on the
  * transform's own stream; the call returns when the result is on the host.
+ * apply_on_device() takes and gives fields in device memory instead (the LRAM
+ * step of CudaAndersonMixing).
  * The device buffers grow to the largest call and are reused. On the device the
  * fields and coefficients of a call start an even number of doubles apart, so
  * that every field handed to cuFFT is aligned to 16 bytes (an odd number of
@@ -51,6 +53,16 @@ public:
      */
     CudaFourierTransform(ComputationBox<T>* cb, std::vector<BoundaryCondition> bc);
 
+    /**
+     * @brief out = backward(M · forward(in)) of n_fields fields in device memory.
+     *
+     * The fields are packed on the device, n_grid values apart, as apply() takes them on the
+     * host; `in` and `out` may be the same array. M maps n_fields fields to as many (diagonal,
+     * or n_in = n_out = n_fields). Returns when `out` is ready.
+     */
+    void apply_on_device(const FourierMultiplier<T>& multiplier, const CuDeviceData<T>* d_in, int n_fields,
+                         CuDeviceData<T>* d_out);
+
 protected:
     std::unique_ptr<FourierMultiplier<T>> store_multiplier(
         const std::complex<double>* values, long long n_values, int n_out, int n_in, bool diagonal) override;
@@ -72,14 +84,16 @@ private:
     long long field_pitch_ = 0;                    ///< elements of T from one device field to the next
     long long coefficient_pitch_ = 0;              ///< doubles from one field's device coefficients to the next
 
-    /// Upload n_fields packed host fields to d_fields_
-    void upload_fields(const T* fields, int n_fields);
-    /// Download the first n_fields fields of d_fields_ to packed host fields
-    void download_fields(T* fields, int n_fields);
+    /// Copy n_fields packed fields (host fields, or device fields with cudaMemcpyDeviceToDevice) to d_fields_
+    void upload_fields(const T* fields, int n_fields, cudaMemcpyKind kind = cudaMemcpyHostToDevice);
+    /// Copy the first n_fields fields of d_fields_ to packed fields (host, or device with cudaMemcpyDeviceToDevice)
+    void download_fields(T* fields, int n_fields, cudaMemcpyKind kind = cudaMemcpyDeviceToHost);
     /// Copy n_fields coefficient arrays between the packed host layout and the device pitch
     void copy_coefficients(double* destination, const double* source, int n_fields, bool to_device);
     /// Transform the first n_fields fields of d_fields_ into `coefficients` (device)
     void transform_forward(int n_fields, double* d_coefficients);
+    /// d_coefficients_out_ (+)= M · d_coefficients_in_, the n_out output fields of a term
+    void multiply_term(const FourierMultiplier<T>& multiplier, int n_out, bool accumulate);
     /// Inverse-transform n_fields device coefficients into d_fields_; the coefficients
     /// are scratch afterwards (a periodic real transform overwrites them)
     void transform_backward(double* d_coefficients, int n_fields);

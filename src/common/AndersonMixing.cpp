@@ -211,6 +211,45 @@ void AndersonMixing<T>::find_an(T **u, T *v, T *a, int n)
     }
 }
 
+template <typename T>
+int AndersonMixing<T>::linear_response_fields(const FourierTransform<T>& fourier,
+                                              const FourierMultiplier<T>& multiplier) const
+{
+    const int n_grid = fourier.get_n_grid();
+    if (this->n_var % n_grid != 0)
+        throw_with_line_number("The " + std::to_string(this->n_var) + " variables of Anderson mixing are not "
+            "whole fields of " + std::to_string(n_grid) + " grid points.");
+    const int n_fields = this->n_var / n_grid;
+    if (multiplier.get_owner() != &fourier)
+        throw_with_line_number("A multiplier is used only with the transform that created it.");
+    if (!multiplier.is_diagonal() && (multiplier.get_n_in() != n_fields || multiplier.get_n_out() != n_fields))
+        throw_with_line_number("The linear response maps " + std::to_string(n_fields) + " fields to as many, "
+            "but the multiplier takes " + std::to_string(multiplier.get_n_in()) + " and gives "
+            + std::to_string(multiplier.get_n_out()) + ".");
+    return n_fields;
+}
+
+template <typename T>
+void AndersonMixing<T>::calculate_new_fields_linear_response(
+    T* w_new, const T* w_current, const T* w_deriv,
+    FourierTransform<T>& fourier, const FourierMultiplier<T>& multiplier,
+    double old_error_level, double error_level)
+{
+    const int n_fields = linear_response_fields(fourier, multiplier);
+
+    // Linear-response step w_lr = w_current + backward(M · forward(w_deriv)), then Anderson
+    // mixing of w_lr with the residual w_lr - w_current
+    std::vector<T> w_lr(this->n_var);
+    std::vector<T> w_step(this->n_var);
+    fourier.apply({{&multiplier, w_deriv, n_fields}}, n_fields, w_step.data());
+    for (int i = 0; i < this->n_var; ++i)
+    {
+        w_lr[i] = w_current[i] + w_step[i];
+        w_step[i] = w_lr[i] - w_current[i];
+    }
+    calculate_new_fields(w_new, w_lr.data(), w_step.data(), old_error_level, error_level);
+}
+
 // Explicit template instantiation
 template class AndersonMixing<double>;
 template class AndersonMixing<std::complex<double>>;

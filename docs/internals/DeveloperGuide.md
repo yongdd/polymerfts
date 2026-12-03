@@ -517,6 +517,9 @@ AndersonMixing<T>                             [Abstract Base]
 ├── max_hist        - maximum history length
 ├── mix_min/mix_init - mixing parameter bounds
 ├── calculate_new_fields(w_new, w_current, w_deriv, old_error_level, error_level) [pure virtual]
+├── calculate_new_fields_linear_response(w_new, w_current, w_deriv, fourier, multiplier, ...)
+│                   [virtual; LRAM of L-FTS: the LR step w_lr = w + F⁻¹[M F(w_deriv)], then
+│                    calculate_new_fields(w_new, w_lr, w_lr - w); CUDA keeps the fields on the device]
 └── reset_count()   [virtual, empty default; overridden by the platform classes]
         │
         ├── CpuAndersonMixing<T>              [CPU Implementation]

@@ -8,6 +8,22 @@ Commit hashes refer to the `main`/`devel` history on GitHub.
 
 ## [Unreleased]
 
+### Changed
+
+- The saddle-point search of L-FTS spends less time outside the propagator computation
+  (2026-12-03); its fields and results are unchanged bit for bit (old and new runs compared on
+  CUDA and both CPU backends, with `lram` and `am`). The `lram` compressor makes one call,
+  `AndersonMixing.calculate_new_fields_linear_response`, which applies 1/J(k) and mixes in one
+  pass and on CUDA keeps the fields on the device between the two; `LR` exposes its transform and
+  multiplier as `fourier` and `inverse`. δH/δΩ and the field map write into their output arrays.
+  Material conservation is checked once per saddle-point search
+  (`LFTS.check_material_conservation`) instead of in every iteration, so `LFTS.compute_concentrations`
+  no longer checks it; every iteration raises `NumericalError` when its error is not finite. For
+  BCC cells of an AB diblock (discrete chains of 90 beads, `lram`, 7 iterations per step, median step
+  times, old and new run alternately on one GPU) a Langevin step takes on an A100 43 ms instead of
+  50 ms with 3×3×3 cells (48³ grid) and 73 ms instead of 83 ms with 4×4×4 cells (64³ grid), and on
+  an A10 191 ms instead of 203 ms (64³), where the time outside the propagators falls from 45 to 34 ms.
+
 ### Fixed
 
 - CUDA builds with nvcc 12.9 and GCC 14.4's libstdc++ no longer abort in `CudaSolverRealSpaceDiscrete.cu`

@@ -432,6 +432,9 @@ void bind_propagator_computation(py::module &m, const std::string &type_name) {
  * Creates Python class "AndersonMixing_{Real|Complex}" with methods:
  * - reset_count(): Clear history and restart mixing
  * - calculate_new_fields(w_current, w_deriv, old_error, error): Compute mixed field
+ * - calculate_new_fields_linear_response(w_current, w_deriv, fourier, multiplier, old_error, error):
+ *   Anderson mixing of the linear-response step w_current + fourier.apply([(multiplier, w_deriv)])
+ *   (the LRAM compressor of L-FTS; on CUDA the fields stay on the device between the two)
  *
  * The calculate_new_fields method takes NumPy arrays for:
  * - w_current: Current field values
@@ -460,7 +463,20 @@ void bind_anderson_mixing(py::module &m, const std::string &type_name) {
             py::array_t<T> w_new(n_var);
             obj.calculate_new_fields(w_new.mutable_data(), current, deriv, old_error_level, error_level);
             return w_new;
-        });
+        })
+        .def("calculate_new_fields_linear_response", [](AndersonMixing<T> &obj,
+                array_in<T> w_current, array_in<T> w_deriv, FourierTransform<T>& fourier,
+                const FourierMultiplier<T>& multiplier, double old_error_level, double error_level)
+        {
+            const int n_var = obj.get_n_var();
+            const T* current = checked_data(w_current, n_var, "input w_current", "n_var");
+            const T* deriv = checked_data(w_deriv, n_var, "input w_deriv", "n_var");
+            py::array_t<T> w_new(n_var);
+            obj.calculate_new_fields_linear_response(w_new.mutable_data(), current, deriv, fourier, multiplier,
+                                                     old_error_level, error_level);
+            return w_new;
+        }, py::arg("w_current"), py::arg("w_deriv"), py::arg("fourier"), py::arg("multiplier"),
+           py::arg("old_error_level"), py::arg("error_level"));
 }
 
 /**

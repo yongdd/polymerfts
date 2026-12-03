@@ -90,6 +90,12 @@ private:
     const CuDeviceData<T>* entry_on_device(CudaCircularBuffer<T>& hist, int n,
                                            CudaDeviceBuffer<CuDeviceData<T>>& d_stage);
 
+    /// Mix d_w_current and its residual d_w_deriv into d_w_new. The histories store w_entry and
+    /// deriv_entry, the same values in host or device memory (the copy into the history follows
+    /// from the addresses).
+    void mix_on_device(const CuDeviceData<T>* w_entry, const CuDeviceData<T>* deriv_entry,
+             double old_error_level, double error_level);
+
 public:
     /**
      * @brief Construct GPU Anderson mixing optimizer.
@@ -123,5 +129,16 @@ public:
         T *w_new, T *w_current, T *w_deriv,
         double old_error_level, double error_level) override;
 
+    /**
+     * @brief A linear-response step followed by Anderson mixing, the fields staying on the GPU.
+     *
+     * The same fields as AndersonMixing::calculate_new_fields_linear_response(), bit for bit:
+     * the residual is uploaded, the multiplier applied on the device (a CudaFourierTransform;
+     * another transform takes the host path of the base class) and only the new field downloaded.
+     */
+    void calculate_new_fields_linear_response(
+        T *w_new, const T *w_current, const T *w_deriv,
+        FourierTransform<T>& fourier, const FourierMultiplier<T>& multiplier,
+        double old_error_level, double error_level) override;
 };
 #endif

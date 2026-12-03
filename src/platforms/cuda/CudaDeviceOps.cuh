@@ -20,6 +20,10 @@ __device__ inline cuDoubleComplex scaled(double a, cuDoubleComplex x) { return m
 __device__ inline double added(double x, double y) { return x + y; }
 __device__ inline cuDoubleComplex added(cuDoubleComplex x, cuDoubleComplex y) { return make_cuDoubleComplex(x.x + y.x, x.y + y.y); }
 
+/// x - y
+__device__ inline double subtracted(double x, double y) { return x - y; }
+__device__ inline cuDoubleComplex subtracted(cuDoubleComplex x, cuDoubleComplex y) { return make_cuDoubleComplex(x.x - y.x, x.y - y.y); }
+
 /// x · y
 __device__ inline double multiplied(double x, double y) { return x * y; }
 __device__ inline cuDoubleComplex multiplied(cuDoubleComplex x, cuDoubleComplex y) { return cuCmul(x, y); }

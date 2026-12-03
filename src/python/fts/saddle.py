@@ -37,11 +37,15 @@ class LR:
     ----------
     jk : ndarray
         J(k), a copy of the given values.
+    fourier : FourierTransform
+        The given transform.
+    inverse : FourierMultiplier
+        1/J(k), stored by fourier.
     """
     def __init__(self, jk, fourier):
         self.jk = jk.copy()
-        self._fourier = fourier
-        self._inverse = fourier.set_multiplier(1.0 / self.jk)
+        self.fourier = fourier
+        self.inverse = fourier.set_multiplier(1.0 / self.jk)
 
     def reset_count(self,):
         """Reset compressor state (no-op for LR).
@@ -72,7 +76,7 @@ class LR:
         w_new : ndarray
             Updated field values, same shape as w_current.
         """
-        w_diff = self._fourier.apply([(self._inverse, np.reshape(negative_h_deriv, -1))])
+        w_diff = self.fourier.apply([(self.inverse, np.reshape(negative_h_deriv, -1))])
         return w_current + np.reshape(w_diff, np.shape(w_current))
 
 
@@ -92,9 +96,10 @@ class LRAM:
     Parameters
     ----------
     lr : LR
-        Linear Response compressor instance.
+        Linear Response compressor instance; its fourier and inverse (1/J(k)) are used.
     am : AndersonMixing
-        Anderson Mixing instance (from C++ backend).
+        Anderson Mixing instance (from C++ backend), whose
+        calculate_new_fields_linear_response does the LR step and the mixing in one call.
 
     Attributes
     ----------
@@ -136,10 +141,11 @@ class LRAM:
         w_new : ndarray
             Updated field values after LR + AM, same shape as w_current.
         """
-        w_lr_old = np.reshape(w_current, (1, -1))
-        w_lr_new = np.reshape(self.lr.calculate_new_fields(w_lr_old, negative_h_deriv, old_error_level, error_level), (1, -1))
-        w_diff = w_lr_new - w_lr_old
-        w_new = self.am.calculate_new_fields(w_lr_new, w_diff, old_error_level, error_level)
+        # The LR step w_lr = w + F⁻¹[F(-δH/δw) / J(k)] and AM of w_lr with the residual w_lr - w,
+        # in one call: on the GPU the fields stay on the device between the two
+        w_new = self.am.calculate_new_fields_linear_response(
+            np.reshape(w_current, -1), np.reshape(negative_h_deriv, -1), self.lr.fourier, self.lr.inverse,
+            old_error_level, error_level)
 
         return np.reshape(w_new, np.shape(w_current))
 
@@ -357,6 +363,7 @@ class SaddlePointSearch:
         if I == 0:
             # There is no saddle search, but the run still needs the concentrations and H of this state.
             phi, _ = self.sim.compute_concentrations(w_aux)
+            self.sim.check_material_conservation(phi, w_aux)
             phi_smeared = self.smearing.apply_to_dict(phi)
             hamiltonian, _ = chain_hamiltonian(self.sim, w_aux, phi_smeared)
             return phi, phi_smeared, hamiltonian, 0, 0.0
@@ -398,8 +405,17 @@ class SaddlePointSearch:
             error_level_array = np.std(h_deriv, axis=1)
             error_level = np.max(error_level_array)
 
+            # Concentrations that are not finite (a numerical blow-up) give an error that is not finite
+            if not np.isfinite(error_level):
+                raise NumericalError(f"Non-finite saddle-point error at iteration {saddle_iter}",
+                                     self.mpt.to_monomer_fields_dict(w_aux))
+
             # Hamiltonian on the last iteration (every iteration when verbose_level == 2)
             is_last = error_level < self.settings["tolerance"] or saddle_iter == self.settings["max_iter"]
+            if is_last:
+                # Material conservation of the concentrations the search returns, with the fields that
+                # gave them: checked once per search, not in every iteration
+                self.sim.check_material_conservation(phi, w_aux)
             if self.sim.verbose_level == 2 or is_last:
                 hamiltonian, total_partitions = chain_hamiltonian(self.sim, w_aux, phi_smeared)
 
@@ -418,15 +434,15 @@ class SaddlePointSearch:
             if error_level < self.settings["tolerance"]:
                 break
 
-            # Scaling h_deriv
+            # The residual of the compressor: -h_deriv, scaled
+            negative_h_deriv = h_deriv
             for count, i in enumerate(self.mpt.aux_fields_imag_idx):
-                h_deriv[count] *= self.sim.dt_scaling[i]
+                negative_h_deriv[count] *= -self.sim.dt_scaling[i]
 
             # Calculate new fields using compressor (AM, LR, LRAM)
-            w_aux[self.mpt.aux_fields_imag_idx] = np.reshape(self.compressor.calculate_new_fields(w_aux[self.mpt.aux_fields_imag_idx], -h_deriv, old_error_level, error_level), [I, self.prop_solver.n_grid])
+            w_aux[self.mpt.aux_fields_imag_idx] = np.reshape(self.compressor.calculate_new_fields(w_aux[self.mpt.aux_fields_imag_idx], negative_h_deriv, old_error_level, error_level), [I, self.prop_solver.n_grid])
 
         # Incompressible: gauge fix of the pressure field to mean 0 (H and φ do not change)
         if self.zeta_n is None:
             w_aux[M-1] -= self.prop_solver.mean(w_aux[M-1])
-
         return phi, phi_smeared, hamiltonian, saddle_iter, error_level

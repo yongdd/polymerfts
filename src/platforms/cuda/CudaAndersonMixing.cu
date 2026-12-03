@@ -34,6 +34,8 @@
 #include "CudaTypeDispatch.h"
 #include "CudaComputationBox.h"
 #include "CudaCircularBuffer.h"
+#include "CudaDeviceOps.cuh"
+#include "CudaFourierTransform.h"
 #include "CudaAndersonMixing.h"
 
 namespace {
@@ -82,6 +84,20 @@ __global__ void ker_add_history_terms(TD* w_new, AndersonTerms<TD> t, const TD* 
             add_lin_comb(acc, t.a[k], t.d[k][i], t.b[k], d1);
         }
         w_new[i] = acc;
+    }
+}
+
+// The linear-response step: w becomes w_lr = w + step and residual becomes w_lr - w, the
+// operations of the host path (AndersonMixing::calculate_new_fields_linear_response)
+template <typename TD>
+__global__ void ker_linear_response_step(TD* w, TD* residual, const TD* step, int n)
+{
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x)
+    {
+        const TD w_old = w[i];
+        const TD w_lr = added(w_old, step[i]);
+        w[i] = w_lr;
+        residual[i] = subtracted(w_lr, w_old);
     }
 }
 
@@ -175,11 +191,57 @@ void CudaAndersonMixing<T>::calculate_new_fields(
     double old_error_level,
     double error_level)
 {
+    CUDA_CHECK(cudaMemcpy(d_w_deriv,   w_deriv,   sizeof(T)*this->n_var, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_w_current, w_current, sizeof(T)*this->n_var, cudaMemcpyHostToDevice));
+
+    // A pinned history takes the new entries from the host, a device history from the device
+    if (w_hist->on_host())
+        mix_on_device(reinterpret_cast<const CuDeviceData<T>*>(w_current), reinterpret_cast<const CuDeviceData<T>*>(w_deriv),
+            old_error_level, error_level);
+    else
+        mix_on_device(d_w_current, d_w_deriv, old_error_level, error_level);
+
+    CUDA_CHECK(cudaMemcpy(w_new, d_w_new, sizeof(T)*this->n_var, cudaMemcpyDeviceToHost));
+}
+
+template <typename T>
+void CudaAndersonMixing<T>::calculate_new_fields_linear_response(
+    T *w_new, const T *w_current, const T *w_deriv,
+    FourierTransform<T>& fourier, const FourierMultiplier<T>& multiplier,
+    double old_error_level, double error_level)
+{
+    auto* cuda_fourier = dynamic_cast<CudaFourierTransform<T>*>(&fourier);
+    if (cuda_fourier == nullptr)
+    {
+        AndersonMixing<T>::calculate_new_fields_linear_response(
+            w_new, w_current, w_deriv, fourier, multiplier, old_error_level, error_level);
+        return;
+    }
+    const int n_fields = this->linear_response_fields(fourier, multiplier);
     const int N_BLOCKS = CudaCommon::get_instance().get_n_blocks();
     const int N_THREADS = CudaCommon::get_instance().get_n_threads();
 
-    CUDA_CHECK(cudaMemcpy(d_w_deriv,   w_deriv,   sizeof(T)*this->n_var, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(d_w_current, w_current, sizeof(T)*this->n_var, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_w_deriv,   w_deriv,   sizeof(T)*this->n_var, cudaMemcpyHostToDevice));
+
+    // The step backward(M · forward(w_deriv)) into d_w_new; then d_w_current becomes
+    // w_lr = w_current + step and d_w_deriv its residual w_lr - w_current
+    cuda_fourier->apply_on_device(multiplier, d_w_deriv, n_fields, d_w_new);
+    ker_linear_response_step<<<N_BLOCKS, N_THREADS>>>(d_w_current.get(), d_w_deriv.get(), d_w_new.get(), this->n_var);
+    CUDA_CHECK_LAUNCH();
+
+    // Anderson mixing of w_lr; both kinds of history take the new entries from the device
+    mix_on_device(d_w_current, d_w_deriv, old_error_level, error_level);
+
+    CUDA_CHECK(cudaMemcpy(w_new, d_w_new, sizeof(T)*this->n_var, cudaMemcpyDeviceToHost));
+}
+
+template <typename T>
+void CudaAndersonMixing<T>::mix_on_device(const CuDeviceData<T>* w_entry, const CuDeviceData<T>* deriv_entry,
+                                double old_error_level, double error_level)
+{
+    const int N_BLOCKS = CudaCommon::get_instance().get_n_blocks();
+    const int N_THREADS = CudaCommon::get_instance().get_n_threads();
 
     // Condition to start anderson mixing
     if(error_level < this->start_error || this->n_anderson >= 0)
@@ -189,18 +251,9 @@ void CudaAndersonMixing<T>::calculate_new_fields(
         // Number of histories to use for anderson mixing
         this->n_anderson = std::min(this->max_hist, this->n_anderson);
 
-        // store the input and output field (the memory is used in a periodic way): a
-        // pinned history takes them from the host, a device history from the device
-        if (w_hist->on_host())
-        {
-            w_hist->insert(reinterpret_cast<const CuDeviceData<T>*>(w_current));
-            w_deriv_hist->insert(reinterpret_cast<const CuDeviceData<T>*>(w_deriv));
-        }
-        else
-        {
-            w_hist->insert(d_w_current);
-            w_deriv_hist->insert(d_w_deriv);
-        }
+        // store the input and output field (the memory is used in a periodic way)
+        w_hist->insert(w_entry);
+        w_deriv_hist->insert(deriv_entry);
 
         // Evaluate w_deriv inner_product products for calculating Unm and Vn in Thompson's paper
         // (the newest residual, i = 0, is d_w_deriv)
@@ -259,7 +312,6 @@ void CudaAndersonMixing<T>::calculate_new_fields(
             CUDA_CHECK_LAUNCH();
         }
     }
-    CUDA_CHECK(cudaMemcpy(w_new, d_w_new, sizeof(T)*this->n_var, cudaMemcpyDeviceToHost));
 }
 
 // Explicit template instantiation

@@ -13,13 +13,12 @@ def _map_fields(matrix, fields):
     """matrix @ fields for the small M x M matrix of the field mapping, as row sums
     out[i] = Σ_j matrix[i, j] fields[j]. np.matmul of an (M, n_grid) array calls BLAS, and the
     threads of NumPy's OpenBLAS keep spinning after the call and slow down those of the solver."""
-    rows = []
+    out = np.empty((matrix.shape[0],) + fields.shape[1:], dtype=np.result_type(matrix, fields))
     for i in range(matrix.shape[0]):
-        row = matrix[i, 0] * fields[0]
+        np.multiply(matrix[i, 0], fields[0], out=out[i])
         for j in range(1, matrix.shape[1]):
-            row = row + matrix[i, j] * fields[j]
-        rows.append(row)
-    return np.array(rows)
+            out[i] += matrix[i, j] * fields[j]
+    return out
 
 
 class SymmetricPolymerTheory:
@@ -505,17 +504,16 @@ class SymmetricPolymerTheory:
         """
         M = len(self.monomer_types)
 
-        h_deriv = np.zeros([len(indices), w_aux.shape[1]], dtype=type(w_aux[0,0]))
+        h_deriv = np.empty([len(indices), w_aux.shape[1]], dtype=w_aux.dtype)
         for count, i in enumerate(indices):
-            # Return dH/dw
-            h_deriv[count] += 2*self.h_coef_mu2[i]*w_aux[i]
-            h_deriv[count] +=   self.h_coef_mu1[i]
+            # dH/dw, with the sign changed for the imaginary fields (in every term, the same values
+            # as changing the sign of the sum)
+            sign = -1.0 if i in self.aux_fields_imag_idx else 1.0
+            row = h_deriv[count]
+            np.multiply(sign*2*self.h_coef_mu2[i], w_aux[i], out=row)
+            row += sign*self.h_coef_mu1[i]
             for j in range(M):
-                h_deriv[count] += self.matrix_a[j,i]*phi[self.monomer_types[j]]
-
-            # Change the sign for the imaginary fields
-            if i in self.aux_fields_imag_idx:
-                h_deriv[count] = -h_deriv[count]
+                row += (sign*self.matrix_a[j,i])*phi[self.monomer_types[j]]
 
         return h_deriv
 
