@@ -160,3 +160,13 @@ Speedup is the throughput of two simultaneous runs relative to one run alone: $`
 | Grid | Speedup |
 |------|---------|
 | 40^3 | **2.0x** |
+
+## Why Two Processes Do Not Run Faster Without MPS
+
+![Kernel timeline of one and two runs on an A10, without and with MPS](../figures/cuda_mps_timeline_a10.png)
+
+The figure shows Nsight Systems kernel traces of the benchmark above (A10, 16^3, one OpenMP thread per process). A single run already keeps the GPU busy in time: `nvidia-smi` reports 99 % GPU utilization, and kernels run 84 % of the time, with gaps shorter than 2 µs between consecutive kernels for most of the rest. Each kernel, however, launches only 8 thread blocks, so at most 8 of the 72 SMs have work; weighted by kernel time, 21 % of the SMs receive a block. GPU utilization counts the time during which any kernel runs, not how much of the GPU it occupies, so it does not measure spare capacity.
+
+Without MPS the GPU runs the kernels of one process at a time. It switches to the other process when a time slice of about 1.85 ms ends or when the active process waits at a synchronization, and each switch leaves the GPU idle for about 90 µs (about 160 µs on an A100). A single run leaves no idle time for the other process to fill, so the switches only add idle time: 7 % at 16^3, hence the 0.94x of the table. With MPS the kernels of both processes run at the same time on different SMs (70 % of the time at 16^3), which gives 1.9x. At 40^3 a kernel launches 200 blocks and 75 % of the SMs already receive a block, so MPS gains less (1.25x).
+
+Time slicing does help a program that leaves the GPU idle for long stretches: two processes that each alternate a burst of `compute_propagators` calls with a sleep of the same length gave 1.3x (A10) and 1.9x (A100) the throughput of one process without MPS. An L-FTS of a BCC melt (discrete chain, $`N = 90`$, 48^3 grid, LRAM compressor) is not such a program: two runs without MPS gave 1.0x on an A10 and an A100, while MPS gave 1.4x (A10) and 1.6x (A100) for two runs and 1.5x and 2.3x for four.
