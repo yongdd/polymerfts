@@ -89,6 +89,14 @@ python -c "from polymerfts import PlatformSelector; print(PlatformSelector.avail
 
 `cuda` requires both a compiled CUDA backend and a visible GPU.
 
+With [CuPy](https://cupy.dev) installed for the same CUDA major version, L-FTS on the `cuda`
+platform keeps the fields of its saddle-point search in GPU memory
+([`use_cupy`](../references/Parameters.md#other-l-fts-options)):
+
+```bash
+conda install -c conda-forge cupy        # or: python -m pip install cupy-cuda12x
+```
+
 </details>
 
 <details>
@@ -166,6 +174,7 @@ from the system, or on Windows from conda-forge (see [Windows](#windows)).
 | LAPACKE | Included in the environment; manual installs can use `liblapacke-dev` or `LAPACKE_ROOT` |
 | MKL / FFTW | Install either CPU FFT library using step 2 |
 | CUDA toolkit and driver | Optional; CUDA 12.2+ and a compatible driver |
+| CuPy | Optional; on the `cuda` platform L-FTS keeps the fields of its saddle-point search on the GPU |
 
 ### CMake Options
 

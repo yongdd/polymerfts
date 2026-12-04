@@ -84,10 +84,10 @@ private:
     long long field_pitch_ = 0;                    ///< elements of T from one device field to the next
     long long coefficient_pitch_ = 0;              ///< doubles from one field's device coefficients to the next
 
-    /// Copy n_fields packed fields (host fields, or device fields with cudaMemcpyDeviceToDevice) to d_fields_
-    void upload_fields(const T* fields, int n_fields, cudaMemcpyKind kind = cudaMemcpyHostToDevice);
-    /// Copy the first n_fields fields of d_fields_ to packed fields (host, or device with cudaMemcpyDeviceToDevice)
-    void download_fields(T* fields, int n_fields, cudaMemcpyKind kind = cudaMemcpyDeviceToHost);
+    /// Copy n_fields packed fields, in host or device memory, to d_fields_
+    void upload_fields(const T* fields, int n_fields, cudaMemcpyKind kind = cudaMemcpyDefault);
+    /// Copy the first n_fields fields of d_fields_ to packed fields, in host or device memory
+    void download_fields(T* fields, int n_fields, cudaMemcpyKind kind = cudaMemcpyDefault);
     /// Copy n_fields coefficient arrays between the packed host layout and the device pitch
     void copy_coefficients(double* destination, const double* source, int n_fields, bool to_device);
     /// Transform the first n_fields fields of d_fields_ into `coefficients` (device)

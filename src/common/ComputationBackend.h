@@ -108,10 +108,10 @@ public:
     /// Free a field from allocate(); nullptr is ignored.
     virtual void deallocate(BackendArray<T>* a) = 0;
 
-    /// dst = src, where src is a host array of get_n_basis() elements.
+    /// dst = src, where src is a host array of get_n_basis() elements (or, with CUDA, a device array).
     virtual void copy_from_host(int stream, BackendArray<T>* dst, const T* src) = 0;
 
-    /// dst = src, where dst is a host array of get_n_basis() elements.
+    /// dst = src, where dst is a host array of get_n_basis() elements (or, with CUDA, a device array).
     virtual void copy_to_host(T* dst, BackendArray<T>* src) = 0;
 
     /// Allocate one checkpoint of get_n_basis() elements (contents undefined).
@@ -227,7 +227,7 @@ public:
     virtual T solvent_concentration(BackendArray<T>* phi, BackendArray<T>* w,
                                     double ds, double volume_fraction) = 0;
 
-    /// out = Σ_i weight_i a_i, where out is a host array of get_n_basis() elements.
+    /// out = Σ_i weight_i a_i, where out is a host array of get_n_basis() elements (or, with CUDA, a device array).
     virtual void sum_to_host(T* out, const std::vector<BackendArray<T>*>& arrays,
                              const std::vector<T>& weights) = 0;
 };

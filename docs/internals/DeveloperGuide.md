@@ -662,6 +662,7 @@ When adding new computational features, you must implement them for both platfor
 | Which objects a platform creates | the factories |
 | Flow of each method and its parameters | `src/python/scft/scft.py`, `src/python/fts/lfts.py`, `src/python/fts/clfts.py` |
 | Saddle point search and compressors of L-FTS | `src/python/fts/saddle.py` (`sim.saddle`) |
+| Fields of the L-FTS saddle search in GPU memory (CuPy, `use_cupy`) | `cupy_for` in `src/python/fts/saddle.py`; the bindings read them through `field_in` in `src/pybind11/polymerfts_core.cpp` |
 | Structure functions of L-FTS and CL-FTS, and the mean concentrations of CL-FTS (`recording.concentrations`) | `src/python/fts/structure_functions.py` (`sim.structure_functions`) |
 | Thermodynamic operators of CL-FTS | `src/python/fts/thermodynamics.py` (`sim.thermodynamics`) |
 | Summaries of a CL-FTS run: the distribution of the largest drift of each step and the partition ratios | `src/python/fts/diagnostics.py` (`RunDiagnostics`) |
@@ -793,6 +794,17 @@ Modify only the parameter dictionary - the code supports arbitrary numbers of mo
   object keeps the fixed parts it needs as attributes and reads what changes during a run through
   `self.sim`, a `weakref.proxy`: a strong reference would make a cycle that keeps the solver and
   device memory of a dropped simulation alive (`TestSimulationRelease`).
+- On the `cuda` platform with CuPy, the saddle search of L-FTS hands CuPy arrays to the code
+  it calls (`theory/chains.py`, `theory/symmetric_formulation.py`, the smearing, the
+  compressors). NumPy functions dispatch them to CuPy, except array creation and `np.asarray`:
+  create arrays there with `like=` or `np.empty_like`, and convert with `utils.common.as_array`,
+  which leaves a GPU array as it is (`np.asarray` refuses one). Wherever the bindings take the
+  fields of the search they also take a CuPy array, read through `__cuda_array_interface__`
+  (float64 or complex128, C-contiguous, on the legacy default stream), and the fields they
+  return are then CuPy arrays, made with `np.empty_like`; the library copies with
+  `cudaMemcpyDefault`, which reads either memory.
+  `PropagatorSolver.get_concentration(monomer_type, like=w)` gives a CuPy array when `w` is
+  one. `TestLftsCupy` compares both paths.
 - Follow PEP 8 style guidelines
 - Add docstrings for public functions
 - Include type hints where practical

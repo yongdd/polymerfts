@@ -8,6 +8,20 @@ Commit hashes refer to the `main`/`devel` history on GitHub.
 
 ## [Unreleased]
 
+### Added
+
+- On the `cuda` platform with CuPy installed, the saddle-point search of L-FTS keeps its fields in
+  GPU memory (2026-12-04; `use_cupy`, default `true`). The bindings that take the fields of the
+  search (`compute_propagators`, `get_total_concentration(out=...)`, `ComputationBox.mean`,
+  `AndersonMixing.calculate_new_fields*`, `FourierTransform.apply`) also take CuPy arrays, and
+  the concentrations, the mixed fields and the transformed fields they return are then CuPy
+  arrays; the CUDA library copies with `cudaMemcpyDefault`. Results agree with `use_cupy: false`
+  within rounding, with the same iterations. For BCC cells of an AB diblock (discrete chains of
+  90 beads, `lram`, 7 iterations per step, mean step times, both settings alternately on one GPU)
+  a Langevin step takes on an A100 62.5 ms instead of 72.9 ms with 4×4×4 cells (64³ grid) and
+  40.6 ms instead of 43.1 ms with 3×3×3 cells (48³), and on an A10 184 ms instead of 197 ms (64³)
+  and 106 ms instead of 113 ms (48³).
+
 ### Changed
 
 - The saddle-point search of L-FTS spends less time outside the propagator computation

@@ -495,7 +495,7 @@ class PropagatorSolver:
         """
         self._computed().compute_concentrations()
 
-    def get_concentration(self, monomer_type: str) -> NDArray[np.floating]:
+    def get_concentration(self, monomer_type: str, like=None) -> NDArray[np.floating]:
         """Get the total concentration for a monomer type.
 
         Must be called after compute_concentrations().
@@ -504,12 +504,16 @@ class PropagatorSolver:
         ----------
         monomer_type : str
             Monomer type (e.g., "A", "B").
+        like : array, optional
+            A field; when it is a CuPy array (the saddle search of L-FTS on the GPU), so is the result.
 
         Returns
         -------
         numpy.ndarray
             Concentration field phi(r) for the specified monomer type.
         """
+        if hasattr(like, "__cuda_array_interface__"):
+            return self._computed().get_total_concentration(monomer_type, out=np.empty_like(like))
         return self._computed().get_total_concentration(monomer_type)
 
     def get_concentration_gce(self, fugacity: float, polymer: int, monomer_type: str) -> NDArray[np.floating]:

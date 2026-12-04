@@ -191,17 +191,18 @@ void CudaAndersonMixing<T>::calculate_new_fields(
     double old_error_level,
     double error_level)
 {
-    CUDA_CHECK(cudaMemcpy(d_w_deriv,   w_deriv,   sizeof(T)*this->n_var, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_w_current, w_current, sizeof(T)*this->n_var, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_w_deriv,   w_deriv,   sizeof(T)*this->n_var, cudaMemcpyDefault));
+    CUDA_CHECK(cudaMemcpy(d_w_current, w_current, sizeof(T)*this->n_var, cudaMemcpyDefault));
 
-    // A pinned history takes the new entries from the host, a device history from the device
+    // A pinned history takes the new entries from the given arrays (in host or device memory), a device
+    // history from the device
     if (w_hist->on_host())
         mix_on_device(reinterpret_cast<const CuDeviceData<T>*>(w_current), reinterpret_cast<const CuDeviceData<T>*>(w_deriv),
             old_error_level, error_level);
     else
         mix_on_device(d_w_current, d_w_deriv, old_error_level, error_level);
 
-    CUDA_CHECK(cudaMemcpy(w_new, d_w_new, sizeof(T)*this->n_var, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(w_new, d_w_new, sizeof(T)*this->n_var, cudaMemcpyDefault));
 }
 
 template <typename T>
@@ -221,8 +222,8 @@ void CudaAndersonMixing<T>::calculate_new_fields_linear_response(
     const int N_BLOCKS = CudaCommon::get_instance().get_n_blocks();
     const int N_THREADS = CudaCommon::get_instance().get_n_threads();
 
-    CUDA_CHECK(cudaMemcpy(d_w_current, w_current, sizeof(T)*this->n_var, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_w_deriv,   w_deriv,   sizeof(T)*this->n_var, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_w_current, w_current, sizeof(T)*this->n_var, cudaMemcpyDefault));
+    CUDA_CHECK(cudaMemcpy(d_w_deriv,   w_deriv,   sizeof(T)*this->n_var, cudaMemcpyDefault));
 
     // The step backward(M · forward(w_deriv)) into d_w_new; then d_w_current becomes
     // w_lr = w_current + step and d_w_deriv its residual w_lr - w_current
@@ -233,7 +234,7 @@ void CudaAndersonMixing<T>::calculate_new_fields_linear_response(
     // Anderson mixing of w_lr; both kinds of history take the new entries from the device
     mix_on_device(d_w_current, d_w_deriv, old_error_level, error_level);
 
-    CUDA_CHECK(cudaMemcpy(w_new, d_w_new, sizeof(T)*this->n_var, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(w_new, d_w_new, sizeof(T)*this->n_var, cudaMemcpyDefault));
 }
 
 template <typename T>

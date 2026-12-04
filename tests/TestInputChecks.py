@@ -18,6 +18,11 @@ of non-finite histories.
   The message names field_type="complex" for the fields only, not for space-group
   fields and masks, which are real for every field type. Integer and boolean arrays
   still convert to real fields.
+- The bindings that also read GPU arrays (__cuda_array_interface__, as CuPy gives them)
+  refuse one of another dtype, not C-contiguous or on another stream than CUDA's legacy
+  default stream, and a CPU platform refuses GPU arrays without reading them;
+  get_total_concentration writes only into a GPU array (out). TestLftsCupy reads real
+  GPU arrays.
 """
 
 import subprocess
@@ -243,10 +248,64 @@ def test_complex_into_real(platform):
     assert new_fields.dtype == np.float64 and np.all(np.isfinite(new_fields))
 
 
+class FakeGpuArray:
+    """An object that claims n float64 values in GPU memory at address 0 (__cuda_array_interface__),
+    with the given changes of its interface: the bindings must refuse it before they read it."""
+
+    def __init__(self, n, **changes):
+        self.__cuda_array_interface__ = {"shape": (n,), "typestr": "<f8", "data": (0, False), "strides": None,
+                                         "version": 3, "stream": 1, **changes}
+
+
+def test_gpu_arrays(platform):
+    solver = PropagatorSolver(nx=[8, 8], lx=[2.0, 2.0], ds=0.1, bond_lengths={"A": 1.0}, bc=["periodic"] * 4,
+                              chain_model="continuous", platform=platform)
+    solver.add_polymer(1.0, [["A", 1.0, 0, 1]])
+    w = np.zeros(64)
+    solver.compute_propagators({"A": w})
+    solver.compute_concentrations()
+    box, computation = solver.computation_box, solver.propagator_computation
+    anderson = solver.create_anderson_mixing(64, 5, 0.1, 0.1, 0.1)
+    multiplier = solver.fourier.set_multiplier(np.ones(solver.fourier.coefficient_shape))
+
+    def calls(gpu):
+        return (lambda: box.mean(gpu), lambda: computation.compute_propagators({"A": gpu}),
+                lambda: anderson.calculate_new_fields(gpu, w, 1.0, 1.0),
+                lambda: anderson.calculate_new_fields_linear_response(w, gpu, solver.fourier, multiplier, 1.0, 1.0),
+                lambda: solver.fourier.apply([(multiplier, gpu)]),
+                lambda: computation.get_total_concentration("A", out=gpu))
+    # Arrays that no platform reads, refused before their data
+    for changes, message in (({"typestr": "<f4"}, "dtype float64"), ({"strides": (8,)}, "C-contiguous"),
+                             ({"stream": 5}, "legacy default stream")):
+        for call in calls(FakeGpuArray(64, **changes)):
+            try:
+                call()
+            except ValueError as exc:
+                assert message in str(exc), exc
+                continue
+            raise AssertionError(f"A GPU array with {changes} was accepted")
+    try:
+        computation.get_total_concentration("A", out=np.empty(64))
+    except TypeError as exc:
+        assert "GPU array" in str(exc), exc
+    else:
+        raise AssertionError("get_total_concentration wrote into a host array")
+    # A CPU platform refuses GPU arrays (on CUDA the address 0 would be read)
+    if platform != "cuda":
+        for call in calls(FakeGpuArray(64)):
+            try:
+                call()
+            except ValueError as exc:
+                assert "only the CUDA platform reads" in str(exc), exc
+                continue
+            raise AssertionError("A CPU platform accepted a GPU array")
+
+
 def main():
     for platform in _core.PlatformSelector.avail_platforms():
         test_null_factory_arguments(platform)
         test_complex_into_real(platform)
+        test_gpu_arrays(platform)
         test_underscore_names(platform)
         test_nan_box(platform)
         test_single_segment_reduced_basis(platform)

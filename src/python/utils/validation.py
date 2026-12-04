@@ -35,6 +35,10 @@ class NumericalError(RuntimeError):
 
     def __init__(self, message, fields=None):
         super().__init__(message)
+        # The fields of a saddle search on the GPU (CuPy arrays) come to the host
+        if isinstance(fields, dict):
+            fields = {name: values.get() if hasattr(values, "__cuda_array_interface__") else values
+                      for name, values in fields.items()}
         self.fields = fields
 
 
@@ -610,7 +614,7 @@ _LANGEVIN_KEYS = {"langevin", "recording", "verbose_level"}
 METHOD_KEYS = {
     "SCFT": _SYSTEM_KEYS | {"optimizer", "relax_cell", "max_iter", "tolerance", "stress_scale", "crystal_system",
                            "space_group", "axis_ordering", "electrostatics", "polymer_figure_dir"},
-    "L-FTS": _SYSTEM_KEYS | _LANGEVIN_KEYS | {"saddle", "compressor", "wtmd"},
+    "L-FTS": _SYSTEM_KEYS | _LANGEVIN_KEYS | {"saddle", "compressor", "wtmd", "use_cupy"},
     "CL-FTS": _SYSTEM_KEYS | _LANGEVIN_KEYS | {"dynamic_stabilization", "electrostatics"},
 }
 # Why no method reads a key that users give
@@ -894,6 +898,8 @@ def validate_lfts_params(params: Dict[str, Any]) -> Dict[str, Any]:
     if params.get("wtmd") is not None:
         validate_wtmd(params["wtmd"])
     _check_free_chains(params)
+    if not isinstance(params.get("use_cupy", True), bool):
+        raise ValidationError("'use_cupy' must be true or false")
     return params
 
 

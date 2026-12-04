@@ -20,6 +20,11 @@ import numpy as np
 from .mat_fields import _encode_mat_fields
 
 
+def as_array(values):
+    """np.asarray(values), but a GPU array (CuPy: the fields of the L-FTS saddle search) stays as it is."""
+    return values if hasattr(values, "__cuda_array_interface__") else np.asarray(values)
+
+
 def numpy_scalar(value):
     """Convert a NumPy scalar to a Python scalar, including extended precision.
 

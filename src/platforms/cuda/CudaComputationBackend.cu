@@ -201,13 +201,13 @@ void CudaComputationBackend<T>::deallocate(BackendArray<T>* a)
 template <typename T>
 void CudaComputationBackend<T>::copy_from_host(int stream, BackendArray<T>* dst, const T* src)
 {
-    CUDA_CHECK(cudaMemcpyAsync(raw(dst), src, sizeof(T)*n_basis, cudaMemcpyHostToDevice, streams[stream]));
+    CUDA_CHECK(cudaMemcpyAsync(raw(dst), src, sizeof(T)*n_basis, cudaMemcpyDefault, streams[stream]));
 }
 
 template <typename T>
 void CudaComputationBackend<T>::copy_to_host(T* dst, BackendArray<T>* src)
 {
-    CUDA_CHECK(cudaMemcpy(dst, raw(src), sizeof(T)*n_basis, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(dst, raw(src), sizeof(T)*n_basis, cudaMemcpyDefault));
 }
 
 template <typename T>
@@ -561,7 +561,7 @@ void CudaComputationBackend<T>::sum_to_host(
         ker_lin_comb<<<N_BLOCKS, N_THREADS>>>(d_sum, to_device_scalar(weights[a]), raw(arrays[a]), 1.0, d_sum, n_basis);
         CUDA_CHECK_LAUNCH();
     }
-    CUDA_CHECK(cudaMemcpy(out, d_sum, sizeof(T)*n_basis, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(out, d_sum, sizeof(T)*n_basis, cudaMemcpyDefault));
 }
 
 // Explicit template instantiation

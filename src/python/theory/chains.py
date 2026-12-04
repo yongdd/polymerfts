@@ -19,6 +19,7 @@ from typing import Dict, List, Any, Optional, Tuple
 
 import numpy as np
 
+from ..utils.common import as_array
 from ..utils.validation import ValidationError, NumericalError, parse_chi_n
 from .propagator_solver import PropagatorSolver
 
@@ -167,7 +168,9 @@ def chain_fields(sim, w):
     """The field of each monomer type in w and of each random copolymer, the mean of its monomer types."""
     w_input = {sim.monomer_types[i]: w[i] for i in range(len(sim.monomer_types))}
     for random_polymer_name, random_fraction in sim.random_fraction.items():
-        w_input[random_polymer_name] = np.zeros(sim.prop_solver.n_grid, dtype=np.result_type(np.asarray(w[0]), np.float64))
+        first = as_array(w[0])
+        w_input[random_polymer_name] = np.zeros(sim.prop_solver.n_grid, dtype=np.result_type(first.dtype, np.float64),
+                                                like=first)
         for monomer_type, fraction in random_fraction.items():
             w_input[random_polymer_name] += w_input[monomer_type] * fraction
     return w_input
@@ -191,16 +194,17 @@ def solve_chains(sim, w_input, q_init=None, stress=False):
     # Compute concentrations for each monomer type
     time_phi_start = time.time()
     phi = {}
+    like = next(iter(w_input.values()))   # GPU fields (CuPy) give GPU concentrations
     if stress:
         sim.prop_solver.compute_concentrations_and_stress()
     else:
         sim.prop_solver.compute_concentrations()
     for monomer_type in sim.monomer_types:
-        phi[monomer_type] = sim.prop_solver.get_concentration(monomer_type)
+        phi[monomer_type] = sim.prop_solver.get_concentration(monomer_type, like=like)
 
     # Add random copolymer concentration to each monomer type
     for random_polymer_name, random_fraction in sim.random_fraction.items():
-        phi[random_polymer_name] = sim.prop_solver.get_concentration(random_polymer_name)
+        phi[random_polymer_name] = sim.prop_solver.get_concentration(random_polymer_name, like=like)
         for monomer_type, fraction in random_fraction.items():
             phi[monomer_type] += phi[random_polymer_name] * fraction
     elapsed_time["phi"] = time.time() - time_phi_start

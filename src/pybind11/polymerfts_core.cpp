@@ -55,6 +55,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <type_traits>
 
@@ -72,6 +73,9 @@
 #endif
 #ifdef USE_CUDA
 #include "CudaCommon.h"
+#include "CudaAndersonMixing.h"
+#include "CudaComputationBox.h"
+#include "CudaFourierTransform.h"
 #include <cuda_runtime_api.h>
 #include <cufft.h>
 #endif
@@ -183,6 +187,138 @@ using real_in = real_array<double, py::array::c_style | py::array::forcecast, fa
 template <typename T>
 using array_inout = std::conditional_t<std::is_same_v<T, double>, real_array<T, 0, true>, py::array_t<T, 0>>;
 
+namespace
+{
+/**
+ * @brief Fields given to a binding that also reads them in GPU memory.
+ *
+ * The L-FTS saddle search keeps its fields on the GPU as CuPy arrays (fts/saddle.py). An object
+ * with __cuda_array_interface__ is read where it is, through its device pointer (gpu_fields);
+ * anything else converts as array_in<T> does. Results are made with numpy.empty_like
+ * (new_fields_like), which CuPy takes over. The CUDA copies of the computations infer their
+ * direction (cudaMemcpyDefault), so a native call takes either; a CPU platform refuses GPU
+ * arrays (field_data).
+ */
+template <typename T>
+struct field_in
+{
+    py::object array;                  ///< the given GPU array or the converted host array, kept alive
+    T* data = nullptr;
+    py::ssize_t size = 0;
+    std::vector<py::ssize_t> shape;
+    bool on_gpu = false;
+};
+
+/**
+ * @brief The fields of an object with __cuda_array_interface__ (CuPy).
+ *
+ * They must be a C-contiguous array of the field dtype, writable when the binding writes them, on
+ * CUDA's legacy default stream: the computations run on blocking streams (CudaStream::create),
+ * which CUDA orders with that stream, so no synchronization is needed.
+ */
+template <typename T>
+field_in<T> gpu_fields(const py::handle& array, bool writable = false)
+{
+    const py::dict interface = array.attr("__cuda_array_interface__");
+    const bool real = std::is_same_v<T, double>;
+    if (py::cast<std::string>(interface["typestr"]) != (real ? "<f8" : "<c16"))
+        throw py::value_error(std::string("A GPU array of fields must have dtype ") + (real ? "float64" : "complex128")
+            + ", got typestr " + py::cast<std::string>(interface["typestr"]) + ".");
+    if (interface.contains("strides") && !interface["strides"].is_none())
+        throw py::value_error("A GPU array of fields must be C-contiguous.");
+    if (interface.contains("stream") && !interface["stream"].is_none() && py::cast<long long>(interface["stream"]) != 1)
+        throw py::value_error("A GPU array of fields must be on CUDA's legacy default stream.");
+    const py::tuple data = interface["data"];
+    if (writable && py::cast<bool>(data[1]))
+        throw py::value_error("A GPU array to write the fields into must be writable.");
+    field_in<T> fields;
+    fields.array = py::reinterpret_borrow<py::object>(array);
+    fields.data = reinterpret_cast<T*>(py::cast<std::uintptr_t>(data[0]));
+    fields.size = 1;
+    for (py::handle n : py::tuple(interface["shape"]))
+        fields.shape.push_back(py::cast<py::ssize_t>(n));
+    for (py::ssize_t n : fields.shape)
+        fields.size *= n;
+    fields.on_gpu = true;
+    return fields;
+}
+
+/// The data of fields; GPU memory needs an object of the CUDA platform (on_cuda)
+template <typename T>
+T* field_data(const field_in<T>& fields, bool on_cuda, const std::string& what)
+{
+    if (fields.on_gpu && !on_cuda)
+        throw py::value_error("The " + what + " is a GPU array, which only the CUDA platform reads.");
+    return fields.data;
+}
+
+/**
+ * @brief A new array for the result of a binding: a GPU array of the library of `like` when
+ *        `like` is one (numpy.empty_like, which that library takes over), else a NumPy array.
+ *
+ * @return The array and its data
+ */
+template <typename T>
+std::pair<py::object, T*> new_fields_like(const field_in<T>& like, const std::vector<py::ssize_t>& shape)
+{
+    if (!like.on_gpu)
+    {
+        py::array_t<T> result(shape);
+        T* data = result.mutable_data();
+        return {std::move(result), data};
+    }
+    py::object result = py::module_::import("numpy").attr("empty_like")(like.array, py::arg("shape") = py::tuple(py::cast(shape)));
+    T* data = gpu_fields<T>(result).data;
+    return {std::move(result), data};
+}
+
+// The objects of the CUDA platform, which read GPU arrays
+#ifdef USE_CUDA
+template <typename T>
+bool on_cuda(ComputationBox<T>& obj) { return dynamic_cast<CudaComputationBox<T>*>(&obj) != nullptr; }
+template <typename T>
+bool on_cuda(AndersonMixing<T>& obj) { return dynamic_cast<CudaAndersonMixing<T>*>(&obj) != nullptr; }
+template <typename T>
+bool on_cuda(FourierTransform<T>& obj) { return dynamic_cast<CudaFourierTransform<T>*>(&obj) != nullptr; }
+#else
+template <typename Object>
+bool on_cuda(Object&) { return false; }
+#endif
+}  // namespace
+
+// Loads GPU arrays (gpu_fields), and the others as array_in<T>
+namespace pybind11::detail
+{
+template <typename T>
+struct type_caster<field_in<T>>
+{
+    PYBIND11_TYPE_CASTER(field_in<T>, handle_type_name<array_t<T>>::name);
+
+    bool load(handle src, bool convert)
+    {
+        if (hasattr(src, "__cuda_array_interface__"))
+        {
+            value = gpu_fields<T>(src);
+            return true;
+        }
+        make_caster<array_in<T>> host;
+        if (!host.load(src, convert))
+            return false;
+        array_in<T> values = cast_op<array_in<T>>(host);
+        value.data = const_cast<T*>(values.data());
+        value.size = values.size();
+        value.shape.assign(values.shape(), values.shape() + values.ndim());
+        value.array = std::move(values);
+        return true;
+    }
+
+    static handle cast(const field_in<T>& src, return_value_policy, handle)
+    {
+        return src.array.inc_ref();
+    }
+};
+}  // namespace pybind11::detail
+
 /**
  * @brief Helper for method overload resolution in pybind11.
  *
@@ -205,6 +341,18 @@ T* checked_data(const py::array_t<T, Flags>& array, long long n, const std::stri
         throw_with_line_number("Size of " + what + " (" + std::to_string(buf.size) + ") and '" + size_name
             + "' (" + std::to_string(n) + ") must match.");
     return static_cast<T*>(buf.ptr);
+}
+
+/// The data of fields that must hold n values, as checked_data of an array; GPU memory needs an
+/// object of the CUDA platform (on_cuda)
+template <typename T>
+T* checked_data(const field_in<T>& fields, long long n, const std::string& what, const std::string& size_name,
+                bool on_cuda)
+{
+    if (fields.size != n)
+        throw_with_line_number("Size of " + what + " (" + std::to_string(fields.size) + ") and '" + size_name
+            + "' (" + std::to_string(n) + ") must match.");
+    return field_data(fields, on_cuda, what);
 }
 
 /**
@@ -282,9 +430,15 @@ void bind_computation_box(py::module &m, const std::string &type_name) {
         {
             return obj.integral(checked_data(g, obj.get_n_basis(), "input", "n_basis"));
         })
-        .def("mean", [](ComputationBox<T>& obj, array_in<T> g)
+        .def("mean", [](ComputationBox<T>& obj, field_in<T> g)
         {
-            return obj.mean(checked_data(g, obj.get_n_basis(), "input", "n_basis"));
+            const T* data = checked_data(g, obj.get_n_basis(), "input", "n_basis", on_cuda(obj));
+#ifdef USE_CUDA
+            // A GPU array is averaged where it is
+            if (g.on_gpu)
+                return static_cast<CudaComputationBox<T>&>(obj).mean_device(reinterpret_cast<const CuDeviceData<T>*>(data));
+#endif
+            return obj.mean(data);
         })
         .def("inner_product", [](ComputationBox<T>& obj, array_in<T> g, array_in<T> h)
         {
@@ -359,22 +513,23 @@ void bind_propagator_computation(py::module &m, const std::string &type_name) {
         .def("get_cb", &PropagatorComputation<T>::get_cb, py::return_value_policy::reference_internal)
         // compute_propagators: accepts reduced basis w (n_grid) when space group is set,
         // otherwise accepts full grid w (total_grid)
-        .def("compute_propagators", [](PropagatorComputation<T>& obj, std::map<std::string, array_in<const T>> w_input, py::object q_init)
+        .def("compute_propagators", [](PropagatorComputation<T>& obj, std::map<std::string, field_in<T>> w_input, py::object q_init)
         {
             // The casts own the dtype/contiguity conversions of their arrays until the
             // computation has read them; a complex q_init of real fields raises the
-            // ValueError of real_array, like w_input
-            std::map<std::string, array_in<const T>> q_init_arrays;
+            // ValueError of real_array, like w_input. GPU arrays are read where they are
+            std::map<std::string, field_in<T>> q_init_arrays;
             if (!q_init.is_none())
-                q_init_arrays = q_init.cast<std::map<std::string, array_in<const T>>>();
+                q_init_arrays = q_init.cast<std::map<std::string, field_in<T>>>();
 
             // q_init is in the same basis as w (reduced with a space group), the layout the computations copy
             const int N = obj.get_cb()->get_n_basis();
+            const bool cuda = on_cuda(*obj.get_cb());
             std::map<std::string, const T*> w, q;
             for (const auto& [monomer_type, values] : w_input)
-                w[monomer_type] = checked_data(values, N, "input w[" + monomer_type + "]", "n_basis");
+                w[monomer_type] = checked_data(values, N, "input w[" + monomer_type + "]", "n_basis", cuda);
             for (const auto& [label, values] : q_init_arrays)
-                q[label] = checked_data(values, N, "input q[" + label + "]", "n_basis");
+                q[label] = checked_data(values, N, "input q[" + label + "]", "n_basis", cuda);
             obj.compute_propagators(w, q);
         }, py::arg("w_input"), py::arg("q_init") = py::none())
         .def("advance_propagator_single_segment", [](PropagatorComputation<T>& obj, array_in<T> q_in, int p, int v, int u)
@@ -385,10 +540,18 @@ void bind_propagator_computation(py::module &m, const std::string &type_name) {
         })
         .def("compute_concentrations", &PropagatorComputation<T>::compute_concentrations)
         // The getters return fields in the basis of the box: reduced with a space group, else the full grid
-        .def("get_total_concentration", [](PropagatorComputation<T>& obj, std::string monomer_type)
+        .def("get_total_concentration", [](PropagatorComputation<T>& obj, std::string monomer_type, py::object out) -> py::object
         {
-            return basis_fields(obj, {}, [&](T* phi) { obj.get_total_concentration(monomer_type, phi); });
-        })
+            if (out.is_none())
+                return basis_fields(obj, {}, [&](T* phi) { obj.get_total_concentration(monomer_type, phi); });
+            // Into a GPU array (the saddle search of L-FTS on the GPU)
+            if (!py::hasattr(out, "__cuda_array_interface__"))
+                throw py::type_error("out must be a GPU array; the result of a call without out is a NumPy array.");
+            const field_in<T> phi = gpu_fields<T>(out, true);
+            obj.get_total_concentration(monomer_type, checked_data(phi, obj.get_cb()->get_n_basis(), "out", "n_basis",
+                                                                   on_cuda(*obj.get_cb())));
+            return out;
+        }, py::arg("monomer_type"), py::arg("out") = py::none())
         .def("get_total_concentration", [](PropagatorComputation<T>& obj, int polymer, std::string monomer_type)
         {
             return basis_fields(obj, {}, [&](T* phi) { obj.get_total_concentration(polymer, monomer_type, phi); });
@@ -453,26 +616,28 @@ void bind_anderson_mixing(py::module &m, const std::string &type_name) {
     
     py::class_<AndersonMixing<T>>(m, class_name.c_str())
         .def("reset_count", &AndersonMixing<T>::reset_count)
+        // The new fields are a GPU array when w_current is one
         .def("calculate_new_fields", [](AndersonMixing<T> &obj,
-                array_in<T> w_current, array_in<T> w_deriv,
+                field_in<T> w_current, field_in<T> w_deriv,
                 double old_error_level, double error_level)
         {
             const int n_var = obj.get_n_var();
-            T* current = checked_data(w_current, n_var, "input w_current", "n_var");
-            T* deriv = checked_data(w_deriv, n_var, "input w_deriv", "n_var");
-            py::array_t<T> w_new(n_var);
-            obj.calculate_new_fields(w_new.mutable_data(), current, deriv, old_error_level, error_level);
+            T* current = checked_data(w_current, n_var, "input w_current", "n_var", on_cuda(obj));
+            T* deriv = checked_data(w_deriv, n_var, "input w_deriv", "n_var", on_cuda(obj));
+            auto [w_new, data] = new_fields_like(w_current, {n_var});
+            obj.calculate_new_fields(data, current, deriv, old_error_level, error_level);
             return w_new;
         })
         .def("calculate_new_fields_linear_response", [](AndersonMixing<T> &obj,
-                array_in<T> w_current, array_in<T> w_deriv, FourierTransform<T>& fourier,
+                field_in<T> w_current, field_in<T> w_deriv, FourierTransform<T>& fourier,
                 const FourierMultiplier<T>& multiplier, double old_error_level, double error_level)
         {
             const int n_var = obj.get_n_var();
-            const T* current = checked_data(w_current, n_var, "input w_current", "n_var");
-            const T* deriv = checked_data(w_deriv, n_var, "input w_deriv", "n_var");
-            py::array_t<T> w_new(n_var);
-            obj.calculate_new_fields_linear_response(w_new.mutable_data(), current, deriv, fourier, multiplier,
+            const bool cuda = on_cuda(obj) && on_cuda(fourier);
+            const T* current = checked_data(w_current, n_var, "input w_current", "n_var", cuda);
+            const T* deriv = checked_data(w_deriv, n_var, "input w_deriv", "n_var", cuda);
+            auto [w_new, data] = new_fields_like(w_current, {n_var});
+            obj.calculate_new_fields_linear_response(data, current, deriv, fourier, multiplier,
                                                      old_error_level, error_level);
             return w_new;
         }, py::arg("w_current"), py::arg("w_deriv"), py::arg("fourier"), py::arg("multiplier"),
@@ -505,13 +670,14 @@ void bind_anderson_mixing(py::module &m, const std::string &type_name) {
 template<typename T>
 void bind_fourier_transform(py::module &m, const std::string &type_name)
 {
-    // Number of fields of a flat (n_grid,) or (n_fields, n_grid) array
-    auto field_count = [](const py::buffer_info& buf, int n_grid) -> int
+    // Number of fields of a flat (n_grid,) or (n_fields, n_grid) array of the given shape
+    auto field_count = [](const std::vector<py::ssize_t>& shape, int n_grid) -> int
     {
-        if ((buf.ndim != 1 && buf.ndim != 2) || buf.shape[buf.ndim - 1] != n_grid || buf.size == 0)
+        const size_t ndim = shape.size();
+        if ((ndim != 1 && ndim != 2) || shape[ndim - 1] != n_grid || shape[0] == 0)
             throw_with_line_number("Fields must be shaped (" + std::to_string(n_grid) + ",) or (n_fields, "
                 + std::to_string(n_grid) + ").");
-        return buf.ndim == 1 ? 1 : static_cast<int>(buf.shape[0]);
+        return ndim == 1 ? 1 : static_cast<int>(shape[0]);
     };
     // Number of fields of an array of coefficients: coefficient_shape or (n_fields,) + coefficient_shape
     auto coefficient_count = [](const py::buffer_info& buf, const std::vector<int>& shape) -> int
@@ -581,10 +747,11 @@ void bind_fourier_transform(py::module &m, const std::string &type_name)
             const int n_in = diagonal ? 1 : static_cast<int>(buf.shape[1]);
             return obj.create_multiplier(static_cast<const std::complex<double>*>(buf.ptr), n_out, n_in, diagonal);
         }, py::arg("values"), py::keep_alive<0, 1>())
+        // The result is a GPU array when the fields of the first term are one
         .def("apply", [field_count](FourierTransform<T>& obj, py::list terms)
         {
             const int n_grid = obj.get_n_grid();
-            std::vector<array_in<T>> inputs;   // keeps converted inputs alive
+            std::vector<field_in<T>> inputs;   // keeps converted inputs alive
             std::vector<FourierTerm<T>> fourier_terms;
             bool all_flat = true;
             for (py::handle item : terms)
@@ -595,26 +762,27 @@ void bind_fourier_transform(py::module &m, const std::string &type_name)
                 const FourierMultiplier<T>* multiplier = pair[0].cast<const FourierMultiplier<T>*>();
                 if (multiplier == nullptr)
                     throw_with_line_number("Each term needs a multiplier made by set_multiplier().");
-                inputs.push_back(pair[1].cast<array_in<T>>());
-                py::buffer_info buf = inputs.back().request();
-                const int n_fields = field_count(buf, n_grid);
-                all_flat = all_flat && buf.ndim == 1;
-                fourier_terms.push_back({multiplier, static_cast<const T*>(buf.ptr), n_fields});
+                inputs.push_back(py::cast<field_in<T>>(pair[1]));
+                const field_in<T>& fields = inputs.back();
+                const int n_fields = field_count(fields.shape, n_grid);
+                all_flat = all_flat && fields.shape.size() == 1;
+                fourier_terms.push_back({multiplier, field_data(fields, on_cuda(obj), "fields"), n_fields});
             }
             if (fourier_terms.empty())
                 throw_with_line_number("apply() needs at least one term.");
             const FourierTerm<T>& first = fourier_terms[0];
             const int n_out = first.multiplier->is_diagonal() ? first.n_fields : first.multiplier->get_n_out();
-            py::array_t<T> result = (all_flat && n_out == 1)
-                ? py::array_t<T>(n_grid) : py::array_t<T>({static_cast<py::ssize_t>(n_out), static_cast<py::ssize_t>(n_grid)});
-            obj.apply(fourier_terms, n_out, result.mutable_data());
+            const std::vector<py::ssize_t> shape = (all_flat && n_out == 1) ? std::vector<py::ssize_t>{n_grid}
+                : std::vector<py::ssize_t>{n_out, n_grid};
+            auto [result, data] = new_fields_like(inputs[0], shape);
+            obj.apply(fourier_terms, n_out, data);
             return result;
         }, py::arg("terms"))
         .def("forward", [field_count, shaped](FourierTransform<T>& obj, py::object values) -> py::array
         {
             array_in<T> fields = values.cast<array_in<T>>();
             py::buffer_info buf = fields.request();
-            const int n_fields = field_count(buf, obj.get_n_grid());
+            const int n_fields = field_count(buf.shape, obj.get_n_grid());
             const std::vector<py::ssize_t> lead = buf.ndim == 1 ? std::vector<py::ssize_t>{} : std::vector<py::ssize_t>{n_fields};
             const std::vector<py::ssize_t> shape = shaped(lead, obj.get_coefficient_shape());
             if (obj.has_complex_coefficients())

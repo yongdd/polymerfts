@@ -428,8 +428,18 @@ derivative diverges at zero coefficients. A zero bias derivative adds no force.
 |-----------|------|-------------|
 | `verbose_level` | int | Output verbosity: 0 (no line per Langevin step), 1 (the Langevin step number and one saddle-point summary line per Langevin step), 2 (the step number and one line per saddle-point iteration). Other values raise `ValidationError` |
 | `smearing` | dict | (Optional) Finite-range interactions, see [Smearing](#smearing) |
+| `use_cupy` | bool | On the `cuda` platform with [CuPy](https://cupy.dev) installed, the saddle-point search keeps its fields in GPU memory as CuPy arrays (default `true`); `false` keeps them in NumPy arrays. Ignored on CPU platforms and without CuPy |
 
 `LFTS(params, random_seed=None)`: pass an integer `random_seed` for reproducible noise.
+
+**`use_cupy`.** The fields stay on the GPU from the first iteration of a saddle-point search to
+its last; the Langevin step, the records and the checkpoints still see NumPy arrays. Both settings
+agree within rounding, as the means and the error level are summed on the GPU; a search with
+smearing amplifies the rounding (to about 1e-6 of the fields after a few steps). A run continued
+from a checkpoint may use the other setting. For BCC cells of an AB diblock on a 64³ grid
+(discrete chains of 90 beads, `lram`, 7 iterations per step) a Langevin step takes 62.5 ms with
+`true` and 72.9 ms with `false` on an A100, and 184 ms and 197 ms on an A10.
+CuPy keeps the GPU memory it frees in its memory pool (`cupy.get_default_memory_pool()`).
 
 ---
 

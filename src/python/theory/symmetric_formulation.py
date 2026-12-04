@@ -6,6 +6,7 @@ matrices to obtain auxiliary field representations.
 """
 
 import numpy as np
+from ..utils.common import as_array
 from ..utils.validation import ValidationError
 
 
@@ -13,7 +14,7 @@ def _map_fields(matrix, fields):
     """matrix @ fields for the small M x M matrix of the field mapping, as row sums
     out[i] = Σ_j matrix[i, j] fields[j]. np.matmul of an (M, n_grid) array calls BLAS, and the
     threads of NumPy's OpenBLAS keep spinning after the call and slow down those of the solver."""
-    out = np.empty((matrix.shape[0],) + fields.shape[1:], dtype=np.result_type(matrix, fields))
+    out = np.empty((matrix.shape[0],) + fields.shape[1:], dtype=np.result_type(matrix.dtype, fields.dtype), like=fields)
     for i in range(matrix.shape[0]):
         np.multiply(matrix[i, 0], fields[0], out=out[i])
         for j in range(1, matrix.shape[1]):
@@ -232,7 +233,7 @@ class SymmetricPolymerTheory:
             Monomer potential fields, shape (M, total_grid) in sorted
             monomer_types order.
         """
-        return _map_fields(self.matrix_a, np.asarray(w_aux))
+        return _map_fields(self.matrix_a, as_array(w_aux))
 
     def to_monomer_fields_dict(self, w_aux):
         """Transform auxiliary fields to monomer fields as dictionary.
@@ -249,7 +250,7 @@ class SymmetricPolymerTheory:
         w : dict
             Monomer potential fields, {monomer_type: field_array}.
         """
-        w_temp = _map_fields(self.matrix_a, np.asarray(w_aux))
+        w_temp = _map_fields(self.matrix_a, as_array(w_aux))
         w = {}
         for count, type in enumerate(self.monomer_types):
             w[type] = w_temp[count]
@@ -504,7 +505,7 @@ class SymmetricPolymerTheory:
         """
         M = len(self.monomer_types)
 
-        h_deriv = np.empty([len(indices), w_aux.shape[1]], dtype=w_aux.dtype)
+        h_deriv = np.empty([len(indices), w_aux.shape[1]], dtype=w_aux.dtype, like=w_aux)
         for count, i in enumerate(indices):
             # dH/dw, with the sign changed for the imaginary fields (in every term, the same values
             # as changing the sign of the sum)

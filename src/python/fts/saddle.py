@@ -16,6 +16,28 @@ from ..theory.chains import chain_hamiltonian, check_partition_functions
 from ..utils.validation import ValidationError, SaddlePointError, NumericalError
 
 
+def cupy_for(params, platform):
+    """CuPy, when the saddle search can keep its fields in GPU memory: on the CUDA platform with CuPy
+    installed, unless the input sets use_cupy to false; else None, and the fields stay NumPy arrays."""
+    if not params.get("use_cupy", True) or platform != "cuda":
+        return None
+    try:
+        import cupy
+        probe = cupy.arange(2.0)
+        float(probe.std())   # runs kernels like those of the search
+    except ImportError:
+        return None
+    except Exception as error:
+        warnings.warn(f"CuPy does not run ({error}); the saddle search keeps its fields on the host", RuntimeWarning)
+        return None
+    # The bindings read GPU arrays on CUDA's legacy default stream only, which the library's streams wait for
+    if probe.__cuda_array_interface__.get("stream") not in (None, 1):
+        warnings.warn("CuPy works on a stream other than CUDA's legacy default stream; the saddle search keeps "
+                      "its fields on the host", RuntimeWarning)
+        return None
+    return cupy
+
+
 class LR:
     """Linear Response (LR) field compressor for L-FTS.
 
@@ -159,7 +181,8 @@ class SaddlePointSearch:
     forces at the intermediate fields of a step. `compressor` is Anderson mixing, LR or LRAM, `settings`
     the input "saddle" and `iterations` the number of compressor iterations of the run. A search that
     does not converge goes on max_retries times from where it stopped ("retry", the failure_policy by
-    default), stops the run ("abort") or draws the Langevin step again ("resample").
+    default), stops the run ("abort") or draws the Langevin step again ("resample"). With `cupy` (cupy_for)
+    the search keeps its fields in GPU memory.
     """
 
     def __init__(self, sim, params):
@@ -172,6 +195,7 @@ class SaddlePointSearch:
         self.monomer_types, self.zeta_n = sim.monomer_types, sim.zeta_n
         self.iterations = 0
         self.compressor = self._create_compressor(params)
+        self.cupy = cupy_for(params, self.prop_solver.platform) if self.compressor is not None else None
 
     def _create_compressor(self, params):
         """Anderson mixing, linear response or both, with the response measured at w = 0."""
@@ -368,6 +392,12 @@ class SaddlePointSearch:
             hamiltonian, _ = chain_hamiltonian(self.sim, w_aux, phi_smeared)
             return phi, phi_smeared, hamiltonian, 0, 0.0
 
+        # With CuPy the search works on a GPU copy of the fields: the NumPy calls below run on the GPU,
+        # and only the fields and the concentrations of the result come back to the host
+        w_host = w_aux
+        if self.cupy is not None:
+            w_aux = self.cupy.asarray(w_host, order="C")
+
         # Assign large initial value for error
         error_level = 1e20
 
@@ -403,7 +433,7 @@ class SaddlePointSearch:
             # Compute total error
             old_error_level = error_level
             error_level_array = np.std(h_deriv, axis=1)
-            error_level = np.max(error_level_array)
+            error_level = float(np.max(error_level_array))
 
             # Concentrations that are not finite (a numerical blow-up) give an error that is not finite
             if not np.isfinite(error_level):
@@ -445,4 +475,9 @@ class SaddlePointSearch:
         # Incompressible: gauge fix of the pressure field to mean 0 (H and φ do not change)
         if self.zeta_n is None:
             w_aux[M-1] -= self.prop_solver.mean(w_aux[M-1])
+        if self.cupy is not None:
+            w_host[...] = w_aux.get()
+            phi_host = {name: values.get() for name, values in phi.items()}
+            phi_smeared = phi_host if phi_smeared is phi else {name: values.get() for name, values in phi_smeared.items()}
+            phi = phi_host
         return phi, phi_smeared, hamiltonian, saddle_iter, error_level
